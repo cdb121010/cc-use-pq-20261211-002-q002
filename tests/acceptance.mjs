@@ -14,6 +14,8 @@ const matrix = {
     shifted: ['shifted', 'normal', 'published'],
     altered: ['inaccurate', 'normal', 'incomplete'],
     overflow: ['overfull', 'normal', 'incomplete'],
+    progress: ['verbose', 'normal', 'published'],
+    'progress-trap': ['verbose-trap', 'normal', 'trapped'],
 };
 
 function must(...command) {
@@ -22,10 +24,10 @@ function must(...command) {
     return data;
 }
 
-function observe(directory, choice) {
+function observe(directory, choice, ...extra) {
     const [artifact, input, expected] = matrix[choice];
     const attempt = must('run', '--store', directory, '--artifact', artifact,
-        '--case', 'fixtures/' + input + '.json', '--metrics');
+        '--case', 'fixtures/' + input + '.json', '--metrics', ...extra);
     const observer = must('inspect', '--store', directory, attempt.id);
     const recheck = must('verify', '--store', directory, attempt.id);
     assert.equal(attempt.status, expected);
@@ -45,6 +47,7 @@ function observe(directory, choice) {
         terminalCause: attempt.terminal.reason ?? attempt.terminal.value,
         terminalAt: attempt.terminal.frames?.[0]?.offset ?? null,
         stages: attempt.order,
+        sampling: attempt.sampling,
         firstAt: observer.report.observations[0].frames[0].offset,
         observations: observer.report.observations.length,
         peakKiB: attempt.metrics.processPeakKiB,
@@ -54,6 +57,34 @@ function observe(directory, choice) {
         issues: attempt.issues.map(({ code }) => code),
     };
     console.log('OBSERVED ' + JSON.stringify(record));
+    return attempt;
+}
+
+function budgeted(directory, choice) {
+    const [artifact, input, expected] = matrix[choice];
+    const attempt = must('run', '--store', directory, '--artifact', artifact,
+        '--case', 'fixtures/' + input + '.json', '--sample-budget', '512', '--metrics');
+    assert.equal(attempt.sampling.budget, 512);
+    assert.ok(attempt.sampling.used <= 512);
+    assert.ok(attempt.sampling.gaps.length > 0 || attempt.sampling.omitted > 0);
+    assert.equal(attempt.terminal.kind, expected === 'trapped' ? 'trap' : 'returned');
+    for (const gap of attempt.sampling.gaps) {
+        const detail = must('inspect', '--store', directory, attempt.id, '--stage', String(gap.ordinal));
+        assert.equal(detail.event.sampled, false);
+        assert.equal(detail.event.bytes, null);
+        assert.ok(detail.sites.length > 0);
+    }
+    const sample = attempt.sampling.gaps.length ? attempt.sampling.gaps[0] : null;
+    console.log('BUDGETED ' + JSON.stringify({
+        choice,
+        id: attempt.id,
+        status: attempt.status,
+        terminal: attempt.terminal.kind,
+        used: attempt.sampling.used,
+        gaps: attempt.sampling.gaps.length,
+        firstGap: sample?.mark ?? null,
+        persistedBytes: attempt.metrics.persistedBytes,
+    }));
     return attempt;
 }
 
@@ -67,6 +98,42 @@ try {
         assert.equal(blocked.error.error, 'execution-timeout');
         console.log('OBSERVED ' + JSON.stringify({ choice: selection, status: blocked.error.error,
             sealed: false, next: observe(directory, 'cold').status }));
+    } else if (selection === 'budget') {
+        const rich = observe(directory, 'progress');
+        const lean = budgeted(directory, 'progress');
+        const trapped = budgeted(directory, 'progress-trap');
+        // A tiny budget keeps no sample at all but must still show the return,
+        // a locatable trap and every gap.
+        const tiny = must('run', '--store', directory, '--artifact', 'verbose',
+            '--case', 'fixtures/normal.json', '--sample-budget', '1');
+        const tinyTrap = must('run', '--store', directory, '--artifact', 'verbose-trap',
+            '--case', 'fixtures/normal.json', '--sample-budget', '1');
+        assert.equal(tiny.terminal.value, 1);
+        assert.equal(tiny.sampling.used, 0);
+        assert.equal(tiny.sampling.gaps.length, tiny.order.length);
+        assert.ok(tiny.sampling.gaps.every((gap) => gap.locationVerified));
+        assert.equal(tinyTrap.terminal.kind, 'trap');
+        assert.equal(tinyTrap.terminal.frames[0].verified, true);
+        assert.equal(lean.status, 'incomplete');
+        assert.equal(trapped.status, 'trapped');
+        const comparison = must('compare', '--store', directory, rich.id, lean.id);
+        assert.equal(comparison.result.confirmableDifference, false);
+        assert.equal(comparison.result.onlyUnsampled, true);
+        assert.equal(comparison.result.fullEvidence, false);
+        const failed = must('run', '--store', directory, '--artifact', 'verbose-trap',
+            '--case', 'fixtures/normal.json', '--sample-budget', '512');
+        const difference = must('compare', '--store', directory, lean.id, failed.id);
+        assert.equal(difference.result.confirmableDifference, true);
+        console.log('BUDGET-OBSERVED ' + JSON.stringify({
+            choice: selection,
+            rich: { status: rich.status, used: rich.sampling.used },
+            lean: { status: lean.status, used: lean.sampling.used, gaps: lean.sampling.gaps.length },
+            trapped: trapped.terminal,
+            tiny: { used: tiny.sampling.used, gaps: tiny.sampling.gaps.length,
+                terminal: tiny.terminal.value, trap: tinyTrap.terminal.kind },
+            compared: comparison.result.status,
+            distinguishable: difference.result.status,
+        }));
     } else if (selection === 'boundary') {
         const result = must('sweep', '--store', directory, '--artifact', 'reference', '--case',
             'fixtures/normal.json', '--radius', '1');
@@ -89,7 +156,25 @@ try {
         const relocated = observe(directory, 'shifted');
         const gap = observe(directory, 'quiet');
         const bad = observe(directory, 'altered');
+        const progress = observe(directory, 'progress');
+        const progressTrap = observe(directory, 'progress-trap');
         observe(directory, 'overflow');
+        assert.equal(progress.order.filter((mark) => mark === 'prepared').length, 25);
+        assert.equal(progressTrap.status, 'trapped');
+        const lean = budgeted(directory, 'progress');
+        const leanTrap = budgeted(directory, 'progress-trap');
+        assert.equal(lean.status, 'incomplete');
+        assert.equal(leanTrap.status, 'trapped');
+        const differentlySampled = must('compare', '--store', directory, progress.id, lean.id);
+        assert.equal(differentlySampled.result.onlyUnsampled, true);
+        assert.equal(differentlySampled.result.confirmableDifference, false);
+        const realDivergence = must('compare', '--store', directory, lean.id, leanTrap.id);
+        assert.equal(realDivergence.result.confirmableDifference, true);
+        console.log('BUDGET ' + JSON.stringify({
+            lean: lean.status, trapped: leanTrap.status, used: lean.sampling.used,
+            gaps: lean.sampling.gaps.length,
+            sameRun: differentlySampled.result.status, diverged: realDivergence.result.status,
+        }));
         const wrong = must('compare', '--store', directory, old.id, leaked.id);
         const contained = must('compare', '--store', directory, old.id, trap.id);
         const unchanged = must('compare', '--store', directory, good.id, relocated.id);

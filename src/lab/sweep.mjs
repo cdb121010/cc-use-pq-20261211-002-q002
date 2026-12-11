@@ -33,6 +33,8 @@ function publicTrial(run) {
         draftSum: report.draft?.sum ?? null,
         publishedSum: report.published?.sum ?? null,
         changedPublication: report.changes.published.length !== 0,
+        samplingComplete: report.sampling.complete,
+        unobservedStages: report.sampling.gaps.map(({ mark, ordinal }) => ({ mark, ordinal })),
     };
 }
 
@@ -78,6 +80,11 @@ export function reportSweep(series, sampleTotal) {
     const uncertain = gaps(series);
     const { boundaries, reversals } = describeCrossing(series);
     const unsafe = series.filter((row) => row.status === 'unsafe-publication').map(({ limit, id }) => ({ limit, id }));
+    // Rows that ended without a verdict only because a stage fell outside the
+    // sampling budget are not evidence of a behavioural gap.  They are still
+    // uncertain, but the caller can tell the two apart.
+    const budgetLimited = series.filter((row) => !row.qualified && row.samplingComplete === false)
+        .map(({ limit, id }) => ({ limit, id }));
     const relied = series.filter((row) => row.qualified);
     const stableDraft = relied.every((row) => row.draftSum === sampleTotal);
     const complete = uncertain.length === 0 && stableDraft;
@@ -96,6 +103,7 @@ export function reportSweep(series, sampleTotal) {
         inspected: series.length,
         boundaries,
         uncertain,
+        budgetLimited,
         reversals,
         unsafe,
         stableDraft,
@@ -103,7 +111,7 @@ export function reportSweep(series, sampleTotal) {
     };
 }
 
-export async function sweep({ artifact, scenario, radius, store, timeoutMs = 1200 }) {
+export async function sweep({ artifact, scenario, radius, store, timeoutMs = 1200, sampleBudget }) {
     const { origin, plan } = sweepPlan(scenario, radius);
     const sampleTotal = origin.pixels.reduce((subtotal, pixel) => subtotal + pixel, 0);
     integer(timeoutMs, 100, 5000, '单轮时间预算');
@@ -118,7 +126,7 @@ export async function sweep({ artifact, scenario, radius, store, timeoutMs = 120
         }
         let bundle;
         try {
-            bundle = await execute({ artifact, scenario: input, timeoutMs: remaining });
+            bundle = await execute({ artifact, scenario: input, timeoutMs: remaining, sampleBudget });
         } catch (error) {
             if (!(error instanceof EvidenceError) || error.code !== 'execution-timeout') throw error;
             series.push({ limit: input.limit, status: error.code, qualified: false, id: null });

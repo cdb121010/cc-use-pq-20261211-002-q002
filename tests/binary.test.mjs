@@ -38,7 +38,7 @@ test('u32 overflow and a truncated continuation fail independently', () => {
 
 test('real modules expose disjoint instruction ranges including unsigned offsets', () => {
     const programs = catalog();
-    assert.equal(programs.length, 8);
+    assert.equal(programs.length, 10);
     assert.equal(new Set(programs.map((module) => module.sha256)).size, programs.length);
     for (const module of programs) {
         assert.equal(module.entry, 1);

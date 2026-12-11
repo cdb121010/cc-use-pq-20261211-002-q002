@@ -76,6 +76,7 @@ export function summarize(bundle) {
         status: report.status,
         terminal: report.terminal,
         order: report.observations.map((point) => point.mark),
+        sampling: report.sampling,
         issues: report.issues,
         qualified: report.qualified,
         published: report.published,

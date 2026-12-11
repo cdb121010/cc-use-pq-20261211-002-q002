@@ -16,7 +16,8 @@ export async function replayBundle(value, { timeoutMs } = {}) {
         architecture: process.arch,
     };
     insist(same(runtime, stored.runtime), 'runtime-changed', '当前运行时与归档所用版本不一致。');
-    const rerun = await execute({ artifact: stored.origin.artifact, scenario: stored.input, timeoutMs });
+    const sampleBudget = stored.capture.sampleBudget?.limit;
+    const rerun = await execute({ artifact: stored.origin.artifact, scenario: stored.input, timeoutMs, sampleBudget });
     return {
         exact: rerun.id === stored.id,
         stored: summarize(stored),

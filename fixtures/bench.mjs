@@ -10,6 +10,8 @@ const flavors = Object.freeze({
     inaccurate: { names: true, mismatch: true },
     stalled: { names: true, stalled: true },
     overfull: { names: true, overfull: true },
+    verbose: { names: true, progress: 24 },
+    'verbose-trap': { names: true, progress: 24, trapProgress: true },
 });
 
 const I32 = 0x7f;
@@ -90,6 +92,11 @@ function run(flavor) {
         ...i32Store(140, constant(0)),
     ];
     const commit = [...local(0), ...local(3), ...local(2), ...call(3)];
+    // A new component may report preparation progress more than once for the
+    // same tile.  Each report is a real observation point, not an error.
+    const progress = flavor.progress
+        ? Array.from({ length: flavor.progress }, () => pushMark(2, 128, constant(16))).flat()
+        : [];
     let refusal;
     if (flavor.early) refusal = [...commit, 0x00];
     else if (flavor.trap) refusal = [0x00];
@@ -102,6 +109,8 @@ function run(flavor) {
         ...local(0), ...call(2), ...set(3),
         ...prepare,
         ...(flavor.quiet ? [] : pushMark(2, 128, constant(16))),
+        ...progress,
+        ...(flavor.trapProgress ? [0x00] : []),
         ...local(3), ...local(1), 0x4b, 0x04, VOID,
         ...refusal, END,
         ...commit,

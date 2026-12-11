@@ -13,7 +13,7 @@ import { EvidenceError, insist } from './protocol.mjs';
 
 const usage = `标本成像台架物证
   node src/cli.mjs catalog
-  node src/cli.mjs run --store DIR --artifact NAME --case FILE [--timeout-ms N] [--metrics]
+  node src/cli.mjs run --store DIR --artifact NAME --case FILE [--timeout-ms N] [--sample-budget N] [--metrics]
   node src/cli.mjs sweep --store DIR --artifact NAME --case FILE --radius N [--timeout-ms N]
   node src/cli.mjs verify --store DIR ID
   node src/cli.mjs inspect --store DIR ID [--stage N | --function N | --region ZONE]
@@ -23,10 +23,16 @@ const usage = `标本成像台架物证
 
 const commands = Object.freeze({
     catalog: { args: 0, options: [] },
-    run: { args: 0, options: ['store', 'artifact', 'case', 'timeout-ms', 'metrics'], required: ['store', 'artifact', 'case'] },
+    run: {
+        args: 0,
+        options: ['store', 'artifact', 'case', 'timeout-ms', 'sample-budget', 'stage-budget',
+            'mark-budget', 'metrics'],
+        required: ['store', 'artifact', 'case'],
+    },
     sweep: {
         args: 0,
-        options: ['store', 'artifact', 'case', 'radius', 'timeout-ms'],
+        options: ['store', 'artifact', 'case', 'radius', 'timeout-ms', 'sample-budget',
+            'stage-budget', 'mark-budget'],
         required: ['store', 'artifact', 'case', 'radius'],
     },
     verify: { args: 1, options: ['store'], required: ['store'] },

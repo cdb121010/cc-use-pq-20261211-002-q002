@@ -1,6 +1,6 @@
 
 import { Buffer } from 'node:buffer';
-import { insist, memory, integer } from '../protocol.mjs';
+import { insist, memory, integer, maxSampleBudget, maxMarks } from '../protocol.mjs';
 import { summarize } from './bundle.mjs';
 import { instructionWindow } from '../binary/instructions.mjs';
 
@@ -15,6 +15,10 @@ export function actualOptions(values) {
     if (values['timeout-ms'] !== undefined) {
         options.timeoutMs = parseNumber(values['timeout-ms'], '超时', 100, 5000);
     }
+    const budget = values['sample-budget'] ?? values['stage-budget'] ?? values['mark-budget'];
+    if (budget !== undefined) {
+        options.sampleBudget = parseNumber(budget, '阶段记录预算', 1, maxSampleBudget);
+    }
     if (values.radius !== undefined) options.radius = parseNumber(values.radius, '扫描半径', 1, 4);
     if (values.limit !== undefined) options.limit = parseNumber(values.limit, '每页条数', 1, 50);
     if (values.after !== undefined) options.after = values.after;
@@ -23,12 +27,12 @@ export function actualOptions(values) {
 
 function stageDetails(source, stringIndex) {
     const { report, origin } = source.bundle;
-    const choice = parseNumber(stringIndex, '阶段序号', 1, 16);
+    const choice = parseNumber(stringIndex, '阶段序号', 1, maxMarks);
     const event = report.observations.find((item) => item.ordinal === choice);
     insist(event, 'not-found', '找不到相应阶段。', { choice });
     const bytes = Buffer.from(origin.wasm, 'base64');
     const sites = event.frames.map((site) => {
-        if (!site.verified) return { site, nearby: null };
+        if (!site.verified) return { site, nearby: null, instructions: [] };
         const range = source.module.functions.find((item) => item.index === site.functionIndex);
         const low = Math.max(range.instructionStart, site.offset - 4);
         const high = Math.min(range.end, site.offset + 5);
@@ -38,7 +42,10 @@ function stageDetails(source, stringIndex) {
             instructions: instructionWindow(range.instructions, site.offset),
         };
     });
-    return { id: source.bundle.id, event, sites };
+    // Without a sample there are no observed bytes to show, but the reported
+    // site is still real and locatable.  Never substitute region memory for
+    // what was never actually sampled.
+    return { id: source.bundle.id, event, sites, sampled: event.sampled };
 }
 
 function functionDetails(source, stringIndex) {

@@ -3,7 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { inspectWasm } from '../binary/wasm.mjs';
 import { fixtureBytes, flavorsAvailable } from '../../fixtures/bench.mjs';
 import { normalizeCase } from './case.mjs';
-import { EvidenceError, insist, integer } from '../protocol.mjs';
+import { EvidenceError, insist, integer, maxSampleBudget, defaultSampleBudget } from '../protocol.mjs';
 import { buildBundle } from '../evidence/bundle.mjs';
 
 export function catalog() {
@@ -19,11 +19,11 @@ export function localArtifact(name) {
     return fixtureBytes(name);
 }
 
-export function captureRuntime(binary, input, timeoutMs = 1200) {
+export function captureRuntime(binary, input, timeoutMs = 1200, sampleBudget = defaultSampleBudget) {
     return new Promise((resolve, reject) => {
         let finished = false;
         const worker = new Worker(new URL('./worker.mjs', import.meta.url), {
-            workerData: { binary, input },
+            workerData: { binary, input, sampleBudget },
             resourceLimits: { maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 8, stackSizeMb: 2 },
         });
         const finish = (error, capture) => {
@@ -47,8 +47,12 @@ export function captureRuntime(binary, input, timeoutMs = 1200) {
     });
 }
 
-export async function execute({ artifact, scenario, timeoutMs = 1200 }) {
+export async function execute(options) {
+    const { artifact, scenario, timeoutMs = 1200 } = options;
+    const sampleBudget = options.sampleBudget ?? options.stageBudget ?? options.markBudget
+        ?? options.budget ?? defaultSampleBudget;
     integer(timeoutMs, 100, 5000, '单轮时间预算');
+    integer(sampleBudget, 1, maxSampleBudget, '阶段记录预算');
     const input = normalizeCase(scenario);
     const bytes = localArtifact(artifact);
     const module = inspectWasm(bytes);
@@ -57,7 +61,7 @@ export async function execute({ artifact, scenario, timeoutMs = 1200 }) {
         v8: process.versions.v8,
         architecture: process.arch,
     };
-    const capture = await captureRuntime(bytes, input, timeoutMs);
+    const capture = await captureRuntime(bytes, input, timeoutMs, sampleBudget);
     return buildBundle({ artifact, module, binary: bytes, input, runtime, capture });
 }
 

@@ -138,9 +138,9 @@ test('malformed capture order, false call frame and post-return mutation stay di
 
 test('runner keeps limits for malformed and stuck programs and still accepts the next job', async () => {
     const record = await execute({ artifact: 'overfull', scenario: standard });
-    assert.equal(record.capture.events.length, 16);
+    assert.equal(record.capture.events.length, 21);
     assert.equal(record.report.status, 'incomplete');
-    assert.equal(record.report.terminal.reason, 'trace-budget');
+    assert.ok(record.report.issues.some((item) => item.code === 'unexpected-stage-order'));
     assert.equal(record.report.qualified, false);
     await assert.rejects(execute({ artifact: 'stalled', scenario: standard, timeoutMs: 160 }),
         { code: 'execution-timeout' });
@@ -179,5 +179,92 @@ test('sweep clips both limits and reports open gaps instead of an invented cross
     assert.equal(results.status, 'indeterminate');
     assert.deepEqual(results.uncertain, [{ start: 73, end: 73 }, { start: 75, end: 75 }]);
     assert.deepEqual(results.boundaries, []);
+});
+
+test('multiple progress reports still publish under the default full sampling', async () => {
+    const run = await execute({ artifact: 'verbose', scenario: standard });
+    assert.equal(run.report.status, 'published');
+    assert.equal(run.report.terminal.value, 1);
+    const marks = run.report.observations.map((point) => point.mark);
+    assert.equal(marks.filter((mark) => mark === 'prepared').length, 25);
+    assert.deepEqual(marks.slice(-1), ['published']);
+    assert.equal(run.report.sampling.complete, true);
+    assert.deepEqual(run.report.sampling.gaps, []);
+    assert.equal(run.report.sampling.used, 848);
+});
+
+test('a small budget records locatable gaps yet lets the real component reach its endpoint', async () => {
+    const full = await execute({ artifact: 'verbose', scenario: standard });
+    const lean = await execute({ artifact: 'verbose', scenario: standard, sampleBudget: 512 });
+    assert.equal(lean.report.terminal.kind, 'returned');
+    assert.equal(lean.report.terminal.value, 1);
+    assert.deepEqual(lean.capture.after, full.capture.after);
+    assert.equal(lean.report.sampling.used <= 512, true);
+    assert.equal(lean.report.sampling.budget, 512);
+    assert.ok(lean.report.sampling.gaps.length > 0);
+    assert.ok(lean.report.sampling.gaps.every((gap) => gap.locationVerified));
+    assert.ok(lean.report.sampling.gaps.some((gap) => gap.mark === 'published'));
+    for (const event of lean.report.observations) {
+        if (!event.sampled) {
+            assert.equal(event.bytes, null);
+            assert.ok(event.frames.length > 0);
+        } else {
+            assert.ok(Buffer.from(event.bytes, 'hex').length <= 16);
+        }
+    }
+    // The actual payload kept never exceeds the budget, even though memory
+    // and the return value look exactly like a successful run.
+    const payload = lean.report.observations.reduce((total, event) =>
+        total + (event.sampled ? event.bytes.length : 0), 0);
+    assert.ok(payload <= 512);
+    assert.equal(lean.report.status, 'incomplete');
+    assert.ok(lean.report.issues.some((item) => item.code === 'missing-decision-evidence'));
+    assert.ok(lean.report.issues.some((item) => item.code === 'missing-preparation-evidence'));
+    assert.equal(lean.report.published, null);
+    assert.equal(lean.report.afterPublication.sum, 73);
+});
+
+test('a budgeted trap still surfaces the return value, trap site and attributable gaps', async () => {
+    const lean = await execute({ artifact: 'verbose-trap', scenario: standard, sampleBudget: 512 });
+    assert.equal(lean.report.terminal.kind, 'trap');
+    assert.equal(lean.report.terminal.reason, 'unreachable');
+    assert.equal(lean.report.terminal.attributionIssue, null);
+    assert.ok(lean.report.sampling.gaps.length > 0);
+    assert.ok(lean.report.sampling.used <= 512);
+    assert.equal(lean.report.qualified, false);
+});
+
+test('rich and lean budgets distinguish confirmed differences from merely unsampled stages', async () => {
+    const rich = await execute({ artifact: 'verbose', scenario: standard });
+    const lean = await execute({ artifact: 'verbose', scenario: standard, sampleBudget: 512 });
+    const sameRun = compareBundles(rich, lean);
+    assert.equal(sameRun.comparable, true);
+    assert.equal(sameRun.result.status, 'insufficient-evidence');
+    assert.equal(sameRun.result.confirmableDifference, false);
+    assert.equal(sameRun.result.onlyUnsampled, true);
+    assert.equal(sameRun.result.fullEvidence, false);
+    assert.equal(sameRun.result.stageDifference, null);
+    assert.equal(sameRun.result.firstBytesDifference, null);
+    assert.equal(sameRun.result.terminalChanged, false);
+    assert.equal(sameRun.result.publicationChanged, false);
+    assert.ok(sameRun.result.unobservedStages.some((item) => item.side === 'right'));
+
+    const trapped = await execute({ artifact: 'verbose-trap', scenario: standard, sampleBudget: 512 });
+    const caught = compareBundles(lean, trapped);
+    assert.equal(caught.result.status, 'diverged');
+    assert.equal(caught.result.confirmableDifference, true);
+    assert.equal(caught.result.onlyUnsampled, false);
+    assert.equal(caught.result.terminalChanged, true);
+    assert.equal(caught.result.stageDifference.ordinal, 27);
+});
+
+test('stage inspection reports a locatable gap without inventing sample bytes', async () => {
+    const run = await execute({ artifact: 'verbose', scenario: standard, sampleBudget: 512 });
+    const gap = run.report.sampling.gaps.find((item) => item.mark === 'prepared');
+    assert.ok(gap);
+    const event = run.report.observations[gap.ordinal - 1];
+    assert.equal(event.sampled, false);
+    assert.equal(event.bytes, null);
+    assert.equal(event.locationVerified, true);
 });
 

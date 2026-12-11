@@ -53,7 +53,21 @@ export const marks = Object.freeze({
 export const publishedMagic = 0x5343414e;
 export const maxBinary = 64 * 1024;
 export const maxBundle = 256 * 1024;
-export const maxMarks = 16;
+// Safety cap on callbacks kept by the collector.  The byte budget below is
+// the actual sampling limit; this only protects the collector from an
+// unbounded flood after the budget has already been exhausted.
+export const maxMarks = 1024;
+export const maxSampleBudget = 64 * 1024;
+export const defaultSampleBudget = maxSampleBudget;
+
+// The budget counts the encoded stage-sample payload as stored (the hex body
+// of a sample, two characters per observed byte).  It deliberately does not
+// count frame metadata or region snapshots, so an exhausted budget still
+// leaves a locatable marker for every stage that was reported but not
+// sampled.
+export function samplePayloadBytes(length) {
+    return length * 2;
+}
 
 export function isHex(value, bytes) {
     return typeof value === 'string' && value.length === bytes * 2 && !/[^0-9a-f]/u.test(value);

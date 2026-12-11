@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "name": "bright-tile",
+  "pixels": [
+    7,
+    11,
+    5,
+    9,
+    10,
+    22,
+    6,
+    3
+  ],
+  "limit": 72,
+  "slot": 11
+}
